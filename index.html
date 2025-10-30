@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Project Management — endless mode</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- Onest font (300/400/600/700) -->
+  <link href="https://fonts.googleapis.com/css2?family=Onest:wght@300;400;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+  <style>
+    :root {
+      --sky:#C2BFE0; --storm:#868AC3; --sea:#144474; --cream:#FEE1D0;
+      --font: "Onest", system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    }
+    html, body { margin:0; height:100%; background:var(--cream); overflow:hidden; font-family:var(--font); }
+    #game-root { position:relative; width:100vw; height:100vh; }
+    canvas { position:absolute; inset:0; z-index:0; }
+    .ui-btn {
+      position:absolute;
+      width:190px; height:58px;
+      border:none; border-radius:12px;
+      background:var(--sea); color:#fff;
+      font-family:var(--font);
+      font-weight:600; font-size:22px;
+      display:flex; align-items:center; justify-content:center;
+      cursor:pointer; transition:filter .12s ease; z-index:2;
+    }
+    .ui-btn:hover { filter:brightness(1.12); }
+  </style>
+</head>
+<body>
+  <div id="game-root">
+    <button id="btn-accept" class="ui-btn">accept</button>
+    <button id="btn-negotiate" class="ui-btn">negotiate</button>
+    <button id="btn-decline" class="ui-btn">decline</button>
+  </div>
+
+  <script>
+let game;
+
+const COLORS={sky:'#C2BFE0',storm:'#868AC3',sea:'#144474',cream:'#FEE1D0'};
+const FONT_STACK='"Onest", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+
+function setFont(weight,size){ drawingContext.font=`${weight??400} ${size??16}px ${FONT_STACK}`; }
+function drawText(txt,x,y,opt){ opt=opt||{}; textAlign(opt.alignH??LEFT,opt.alignV??BASELINE);
+  fill(opt.col??30); setFont(opt.weight??400,opt.size??16); text(txt,x,y); }
+function smoothstep(t){ return t*t*(3-2*t); }
+function clamp(v,a,b){ return max(a,min(b,v)); }
+function shuffleArray(a){ for(let i=a.length-1;i>0;i--){ const j=Math.floor(random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } }
+function lighten(hex,amt){ const c=color(hex); return color(min(255,red(c)+255*amt),min(255,green(c)+255*amt),min(255,blue(c)+255*amt)); }
+
+function setup(){
+  const root=document.getElementById('game-root');
+  const c=createCanvas(root.clientWidth,root.clientHeight);
+  c.parent(root);
+  textFont('Onest');
+  game=new Game();
+  game.attachDomButtons();
+}
+function windowResized(){
+  const root=document.getElementById('game-root');
+  resizeCanvas(root.clientWidth,root.clientHeight);
+  game.computeLayout(true);
+  game.syncButtonPositions();
+}
+function draw(){ background(COLORS.cream); game.update(); game.render(); }
+function mousePressed(){ game.handleClick(mouseX,mouseY); }
+function keyPressed(){
+  if(key==='R'||key==='r'){ game=new Game(); game.attachDomButtons(); return; }
+  if(!game.started) return; // no 'over' check (endless)
+  if(key==='A'||key==='a') game.choose('ACCEPT');
+  if(key==='N'||key==='n') game.choose('NEGOTIATE');
+  if(key==='D'||key==='d') game.choose('DECLINE');
+}
+
+/* ==================== GAME ==================== */
+class Game{
+  constructor(){
+    this.headerH=88;
+    this.instrH=100;
+
+    /* ------ layout knobs ------ */
+    this.targetCard=340;     // card side (px)
+    this.cardR=20;           // card corner radius
+
+    this.baseBtnW=190; this.baseBtnH=58;
+    this.baseMeterW=170; this.baseMeterH=48;
+
+    this.btnGap=42;
+    this.meterGapBase=104;
+
+    this.gap1=34;            // back ↔ front card gap
+    this.gap2Min=140;        // front card → buttons minimum gap
+    this.gap3=52;            // buttons → meters base gap
+    this.margin=60;          // left & right gutters
+
+    this.extraBtnToMeter=70; // ≈ 2cm visual gap between buttons and meters
+    /* ------------------------- */
+
+    this.started=true;
+
+    this.sanity=80; this.energy=70; this.money=500;
+    this.dSanity=this.sanity; this.dEnergy=this.energy; this.dMoney=this.money;
+
+    this.deck=this.buildDeck();
+    this.current=this.drawRequest();
+
+    this.flipT=0; this.flipping=false;
+
+    this.btnAccept=null; this.btnNegotiate=null; this.btnDecline=null;
+    this.computeLayout(false);
+  }
+
+  attachDomButtons(){
+    this.btnAccept=document.getElementById('btn-accept');
+    this.btnNegotiate=document.getElementById('btn-negotiate');
+    this.btnDecline=document.getElementById('btn-decline');
+    this.btnAccept.onclick=()=>this.choose('ACCEPT');
+    this.btnNegotiate.onclick=()=>this.choose('NEGOTIATE');
+    this.btnDecline.onclick=()=>this.choose('DECLINE');
+    this.syncButtonPositions();
+  }
+
+  syncButtonPositions(){
+    if(!this.btnAccept||!this.btnNegotiate||!this.btnDecline)return;
+    const px=(v)=>`${Math.round(v)}px`;
+    const setWH=(el)=>{el.style.width=px(this.btnW);el.style.height=px(this.btnH);};
+    setWH(this.btnAccept);
+    this.btnAccept.style.left=px(this.btnX);
+    this.btnAccept.style.top=px(this.btnYTop);
+    setWH(this.btnNegotiate);
+    this.btnNegotiate.style.left=px(this.btnX);
+    this.btnNegotiate.style.top=px(this.btnYTop+(this.btnH+this.btnGap));
+    setWH(this.btnDecline);
+    this.btnDecline.style.left=px(this.btnX);
+    this.btnDecline.style.top=px(this.btnYTop+2*(this.btnH+this.btnGap));
+  }
+
+  computeLayout(keepState){
+    // Right column pinned to right margin
+    const rightEdge = width - this.margin;
+
+    this.btnW=this.baseBtnW; this.btnH=this.baseBtnH;
+    this.meterW=this.baseMeterW; this.meterH=this.baseMeterH;
+
+    const playTop=this.headerH+this.instrH;
+    const playH=height-playTop-40;
+    const centerY=playTop+playH/2;
+
+    this.meterGap=max(this.meterGapBase, this.meterH + 56);
+
+    // meters pinned right
+    this.meterX    = rightEdge - this.meterW;
+    this.meterYTop = centerY - this.meterH - this.meterGap/2;
+
+    // buttons left of meters (with extra visual gap)
+    const btnColumnRight = this.meterX - this.gap3;
+    this.btnX = btnColumnRight - this.btnW - this.extraBtnToMeter;
+
+    const energyCenterY = this.meterYTop + this.meterGap + this.meterH/2;
+    const midBtnTop = energyCenterY - this.btnH/2;
+    this.btnYTop = midBtnTop - (this.btnH + this.btnGap);
+
+    // Cards snapped to left margin
+    const leftEdge = this.margin;
+    let cSize = this.targetCard;
+    let g1    = this.gap1;
+
+    // keep safe gap before buttons
+    const safeGap2 = this.gap2Min;
+    const rightLimitForCards = this.btnX - safeGap2;
+
+    const availForCards = rightLimitForCards - leftEdge;
+    const needForCards  = 2*cSize + g1;
+
+    // scale cards/gap if needed to fit
+    if (needForCards > availForCards){
+      const s = availForCards / needForCards;
+      cSize = floor(cSize * s);
+      g1    = floor(g1    * s);
+    }
+
+    this.cardSide = cSize;
+    this.backCard  = { x:leftEdge,            y:centerY - cSize/2, w:cSize, h:cSize, r:this.cardR };
+    this.frontCard = { x:leftEdge + cSize+g1, y:centerY - cSize/2, w:cSize, h:cSize, r:this.cardR };
+
+    if (!keepState) this.syncButtonPositions();
+  }
+
+  buildDeck(){
+    const items=[
+      { title:'Rush a new banner by tonight', s:-6, e:-5, m:+180 },
+      { title:'Just one more revision?',      s:-2, e:-2, m:+60  },
+      { title:'Add animation to the homepage', s:-4, e:-4, m:+140 },
+      { title:'Can we squeeze in a blog page?', s:-5, e:-3, m:+120 },
+      { title:'Swap brand colors across site', s:-3, e:-2, m:+120 },
+      { title:'Long status call',              s:-2, e:-3, m:+20  },
+      { title:'Migrate old-site content',      s:-4, e:-4, m:+150 },
+      { title:'Accessibility fixes',           s:-2, e:-1, m:+130 },
+    ];
+    shuffleArray(items);
+    return items.map(it=>({...it, negCount:0}));
+  }
+
+  drawRequest(){ if(this.deck.length===0) this.deck=this.buildDeck(); this.flipping=false; this.flipT=0; return this.deck.pop(); }
+
+  update(){
+    this.dSanity = lerp(this.dSanity, this.sanity, 0.12);
+    this.dEnergy = lerp(this.dEnergy, this.energy, 0.12);
+    this.dMoney  = lerp(this.dMoney,  this.money,  0.12);
+    if(this.flipping){ this.flipT=min(1,this.flipT+0.06); if(this.flipT>=1) this.flipping=false; }
+    // Endless: no game over checks
+  }
+
+  render(){
+    this.renderHeader();
+    this.renderInstructions();
+    this.renderDeckAndCard();
+    this.renderMeters();
+    // Footer removed (no Activity / Round)
+  }
+
+  renderHeader(){
+    noStroke(); fill(COLORS.sky); rect(0,0,width,this.headerH);
+    drawText('Project Management', 24, 52, { size:min(42, 24 + width*0.016), weight:700, col:COLORS.sea });
+  }
+
+  renderInstructions(){
+    const txt="Each round, a client asks for something. Choose how to respond:\n• Accept — finish it now (earns money & happiness, costs sanity & adds scope).\n• Negotiate — reframe with a tactic (fees, timeline, swaps). Success isn’t guaranteed.\n• Decline — protect sanity; risks client happiness.";
+    push();
+    textWrap(WORD);
+    textFont('Onest'); textStyle(NORMAL); textSize(18);
+    textLeading(26);
+    fill(COLORS.sea);
+    text(txt, 24, this.headerH + 28);
+    pop();
+  }
+
+  renderDeckAndCard(){
+    // Purple deck
+    const b=this.backCard; noStroke(); fill(COLORS.storm); rect(b.x,b.y,b.w,b.h,b.r);
+
+    // Flip animation
+    const f=this.frontCard, t=smoothstep(this.flipT);
+    const cx=lerp(b.x+b.w/2, f.x+f.w/2, t), cy=lerp(b.y+b.h/2, f.y+f.h/2, t);
+    const w=b.w,h=b.h,r=b.r; const showingFront=this.flipT>0.5, flipScale=cos(PI*this.flipT);
+
+    push(); translate(cx,cy); rectMode(CENTER); scale(flipScale,1);
+    if(!showingFront){ noStroke(); fill(COLORS.storm); rect(0,0,w,h,r); }
+    else{ stroke(COLORS.sea); strokeWeight(2); fill(255); rect(0,0,w,h,r); }
+    pop();
+
+    if(showingFront){
+      const pad=24;
+      const innerW=w-2*pad;
+      const innerH=h-2*pad;
+      const gap=12;
+
+      // Stats block metrics (bottom-left)
+      const statsRowSize   = 18;
+      const statsRowLead   = 26;
+      const statsRows = 3;
+      const statsH = (statsRows*statsRowLead);
+
+      const statsX = cx - w/2 + pad;
+      const statsY = cy + h/2 - pad - statsH;
+
+      // Title above stats
+      const titleSize = max(18, floor(20*w/240));
+      const titleLead = round(titleSize*1.28);
+      const titleX = cx - w/2 + pad;
+      const titleY = cy - h/2 + pad;
+      const titleH = innerH - statsH - gap;
+
+      push();
+      textWrap(WORD);
+      textFont('Onest'); textStyle(BOLD); textSize(titleSize); textLeading(titleLead);
+      fill(COLORS.sea);
+      text(this.current.title, titleX, titleY, innerW, titleH);
+      pop();
+
+      const rowStartY = statsY;
+      drawText(`sanity: ${this.current.s}`, statsX, rowStartY + 0*statsRowLead, { size:statsRowSize, weight:300, col:COLORS.sea });
+      drawText(`energy: ${this.current.e}`, statsX, rowStartY + 1*statsRowLead, { size:statsRowSize, weight:300, col:COLORS.sea });
+      drawText(`money:  $${this.current.m}`, statsX, rowStartY + 2*statsRowLead, { size:statsRowSize, weight:300, col:COLORS.sea });
+
+      if(this.current.negCount>0){
+        drawText(`negotiated x${this.current.negCount}`, cx + w/2 - pad, cy + h/2 - pad - 6,
+                 { size:12, weight:300, col:COLORS.sea, alignH:RIGHT, alignV:BASELINE });
+      }
+    }
+  }
+
+  renderMeters(){
+    const labels=['sanity','energy','money'];
+    const values=[Math.round(this.dSanity), Math.round(this.dEnergy), `$${Math.round(this.dMoney)}`];
+
+    let y=this.meterYTop;
+    for(let i=0;i<3;i++){
+      drawText(labels[i], this.meterX, y-28, { size:22, weight:600, col:COLORS.sea });
+      stroke(COLORS.sea); strokeWeight(2); noFill();
+      rect(this.meterX, y, this.meterW, this.meterH, 10);
+      drawText(values[i], this.meterX + this.meterW - 10, y + this.meterH/2 + 6,
+               { size:18, weight:300, col:COLORS.sea, alignH:RIGHT, alignV:CENTER });
+      y += this.meterGap;
+    }
+  }
+
+  handleClick(mx,my){
+    const b=this.backCard, f=this.frontCard;
+    const leftZone=(mx>=b.x&&mx<=b.x+b.w&&my>=b.y&&my<=b.y+b.h);
+    const flipZone=(mx>=f.x&&mx<=f.x+f.w&&my>=f.y&&my<=f.y+f.h);
+    if(!this.flipping && this.flipT<1 && (leftZone||flipZone)){ this.flipping=true; return; }
+  }
+
+  choose(action){
+    if(this.flipT<1) return;
+
+    if(action==='NEGOTIATE'){
+      this.negotiateCard();
+      return;
+    }
+
+    if(action==='ACCEPT'){
+      this.sanity+=this.current.s;
+      this.energy+=this.current.e;
+      this.money = max(0, this.money + max(0,this.current.m));
+      this.sanity=clamp(this.sanity,0,100);
+      this.energy=clamp(this.energy,0,100);
+      this.current=this.drawRequest(); // next card
+      return;
+    }
+
+    if(action==='DECLINE'){
+      this.sanity=min(100,this.sanity+4);
+      this.energy=max(0,this.energy-3);
+      this.current=this.drawRequest(); // next card
+      return;
+    }
+  }
+
+  negotiateCard(){
+    const n = this.current.negCount;
+    const tame = 1 / (1 + 0.6*n);
+    const roll = random();
+    let ds=0,de=0,dm=0;
+
+    if(roll < 0.15){
+      ds = -floor(random(1,3)) * tame;
+      de = -floor(random(1,3)) * tame;
+      dm = -floor(random(10,31)) * tame;
+    }else{
+      ds = +floor(random(1,4)) * tame;
+      de = +floor(random(1,4)) * tame;
+      dm = +floor(random(20,51)) * tame;
+    }
+
+    this.current.s = Math.min(0, this.current.s + ds);
+    this.current.e = Math.min(0, this.current.e + de);
+    this.current.m = Math.max(0, Math.round(this.current.m + dm));
+    this.current.negCount += 1;
+  }
+}
+  </script>
+</body>
+</html>
